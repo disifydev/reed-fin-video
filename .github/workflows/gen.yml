@@ -1,0 +1,46 @@
+name: gen-banner
+on:
+  push:
+    branches: [main]
+    paths: ["gen/**", "banner/gen_banner.py", "voice/**", ".github/workflows/gen.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: ffmpeg + Pillow
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          pip install -q pillow
+      - name: Плашки из сгенерированных клипов (каждый клип × каждая озвучка)
+        run: |
+          mkdir -p out
+          for c in gen/*.mp4; do
+            n=$(basename "$c" .mp4); args=""; [ -f "gen/$n.args" ] && args=$(cat "gen/$n.args")
+            for f in voice/*; do
+              [ -f "$f" ] || continue
+              tag=$(basename "${f%.*}" | sed 's/^voice_//')
+              python banner/gen_banner.py "$c" "$f" out "gen_${n}_$tag" $args
+            done
+          done
+      - name: Превью на ролике-заглушке
+        run: |
+          python demo/demo_bg.py out/demo_bg.png
+          ffmpeg -v error -y -loop 1 -framerate 30 -t 10 -i out/demo_bg.png -stream_loop -1 -i sfx/pack/loop_upbeat.wav \
+            -vf "scale=1080:1920,format=yuv420p" -t 10 -c:v libx264 -crf 20 -c:a aac -shortest out/demo.mp4
+          for b in out/gen_*.mov; do
+            n=$(basename "$b" .mov)
+            ./overlay.sh out/demo.mp4 out/preview_$n.mp4 "$b" 1.5
+            ffmpeg -v error -y -i out/preview_$n.mp4 -vf "select='eq(n\,50)+eq(n\,90)+eq(n\,125)+eq(n\,160)+eq(n\,200)+eq(n\,232)',scale=270:480,tile=6x1" -frames:v 1 out/check_$n.jpg
+          done
+          rm out/demo.mp4 out/demo_bg.png
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gen-banners
+          path: out/
+          retention-days: 30

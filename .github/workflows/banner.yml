@@ -2,7 +2,7 @@ name: banner
 on:
   push:
     branches: [main]
-    paths: ["banner/**", "voice/**", "demo/**", "engine.py", "sfx/**", "overlay.sh", ".github/workflows/banner.yml"]
+    paths: ["banner/banner.py", "voice/**", "demo/**", "engine.py", "sfx/**", "overlay.sh", ".github/workflows/banner.yml"]
   workflow_dispatch:
 permissions:
   contents: read
