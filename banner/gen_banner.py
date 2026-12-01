@@ -15,7 +15,7 @@ import argparse, math, os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import banner as B  # noqa  (шрифты/движок, prep_voice, probe_dur)
-from PIL import Image
+from PIL import Image, ImageChops
 
 W, H, FPS = 1080, 1920, 30
 BANNER_W = 1000                  # как в примерах: почти во всю ширину кадра
@@ -52,14 +52,19 @@ def main():
     sw, sh = (int(x) for x in subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0",
          a.clip], capture_output=True, text=True).stdout.strip().split(","))
-    # проход 1: рамка плашки — объединение по кадрам после влёта (там всё на своих местах)
-    box, nfr = None, 0
+    # проход 1: рамка плашки по устоявшимся кадрам (после 4 с): максимум альфы, затем столбцы/строки,
+    # где непрозрачных пикселей больше порога — так пылинки и шум ключа по краям не раздувают рамку
+    acc, nfr = None, 0
     for f in read_keyed(a.clip, sw, sh):
-        if nfr >= int(1.5 * FPS):
-            bb = f.getchannel("A").point(lambda v: 255 if v > 140 else 0).getbbox()
-            if bb:
-                box = bb if box is None else (min(box[0], bb[0]), min(box[1], bb[1]), max(box[2], bb[2]), max(box[3], bb[3]))
+        if nfr >= int(4.0 * FPS) and nfr % 3 == 0:
+            m = f.getchannel("A").point(lambda v: 255 if v > 160 else 0)
+            acc = m if acc is None else ImageChops.lighter(acc, m)
         nfr += 1
+    small = acc.resize((sw // 4, sh // 4), Image.BOX).point(lambda v: 255 if v > 128 else 0)
+    px = small.load(); w4, h4 = small.size
+    cols = [x for x in range(w4) if sum(1 for y in range(h4) if px[x, y]) >= 6]
+    rows = [y for y in range(h4) if sum(1 for x in range(w4) if px[x, y]) >= 6]
+    box = (cols[0] * 4, rows[0] * 4, cols[-1] * 4 + 4, rows[-1] * 4 + 4)
     src_len = nfr / FPS
     s0, s1 = (float(x) for x in a.skip.split(":")) if a.skip else (1e9, 1e9)
 
@@ -75,7 +80,7 @@ def main():
         print(f"ВНИМАНИЕ: клип короче нужного ({src_len:.2f} с), последний кадр держится", file=sys.stderr)
     print(f"клип {src_len:.2f} с, голос {vd:.2f} с → плашка {dur:.2f} с", file=sys.stderr)
 
-    pad = 16
+    pad = 24
     box = (max(0, box[0] - pad), max(0, box[1] - pad), min(sw, box[2] + pad), min(sh, box[3] + pad))
     sc = BANNER_W / (box[2] - box[0])
     bw, bh = BANNER_W, int((box[3] - box[1]) * sc)
