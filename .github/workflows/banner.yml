@@ -29,6 +29,11 @@ jobs:
           ffmpeg -v error -y -loop 1 -framerate 30 -t 7 -i out/demo_bg.png -stream_loop -1 -i sfx/pack/loop_upbeat.wav \
             -vf "scale=1080:1920,format=yuv420p" -t 7 -c:v libx264 -crf 20 -c:a aac -shortest out/demo.mp4
           for v in 1 2 3; do ./overlay.sh out/demo.mp4 out/preview_v$v.mp4 out/banner_v$v.mov 1.5; done
+          for v in 1 2 3; do
+            ffprobe -v error -show_entries stream=codec_name,pix_fmt,width,height:format=duration -of compact out/preview_v$v.mp4
+            ffmpeg -v error -y -i out/preview_v$v.mp4 -vf "select='eq(n\,30)+eq(n\,75)+eq(n\,105)+eq(n\,140)',scale=270:480,tile=4x1" -frames:v 1 out/check_v$v.jpg
+            ffmpeg -v info -i out/preview_v$v.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume"
+          done
           rm out/demo.mp4 out/demo_bg.png
           ls -la out
       - uses: actions/upload-artifact@v4
