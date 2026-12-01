@@ -1,0 +1,27 @@
+name: shrink
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {description: "release tag", required: true}
+      file: {description: "asset name", required: true}
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: prepare
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: fetch
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p "${{ inputs.file }}" -O in.mp4
+      - name: encode
+        run: |
+          D=$(ffprobe -v error -show_entries format=duration -of csv=p=0 in.mp4)
+          VB=$(awk "BEGIN{printf \"%d\", (27*8192/$D)-170}")
+          ffmpeg -v error -y -i in.mp4 -c:v libx264 -preset slow -b:v ${VB}k -pass 1 -an -f null /dev/null
+          ffmpeg -v error -y -i in.mp4 -c:v libx264 -preset slow -b:v ${VB}k -pass 2 -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart out.mp4
+          ls -la out.mp4
+      - uses: actions/upload-artifact@v4
+        with: {name: small, path: out.mp4, retention-days: 1}
