@@ -372,7 +372,7 @@ def make_audio(var, out_wav):
         filt.append(f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.0,adelay={int(VOICE_AT * 1000)}:all=1[v]")
         labels.append("[v]")
     filt.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0,apad,atrim=0:{DUR},"
-                f"afade=t=out:st={DUR - .12}:d=.12,alimiter=limit=0.95,aresample=48000[a]")
+                f"afade=t=out:st={DUR - .12:.2f}:d=0.12,alimiter=limit=0.95,aresample=48000[a]")
     subprocess.run(["ffmpeg", "-v", "error", "-y", *ins, "-filter_complex", ";".join(filt), "-map", "[a]",
                     "-ac", "2", "-c:a", "pcm_s16le", out_wav], check=True)
     if vf:
