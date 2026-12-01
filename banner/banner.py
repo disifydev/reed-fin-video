@@ -5,11 +5,12 @@
   2 — «Уведомление»: пуш падает сверху, раскрывается в карточку, сигнал LTE заполняется, схлопывается.
   3 — «Глитч»: карточка собирается из помех, текст печатается как в терминале, призрак пролетает сквозь.
 
-Озвучка одна на все варианты: voice/voice.(wav|mp3|m4a) — ставится с 0,3 с. Нет файла — только звуки.
+Озвучка одна на все варианты: файл передаётся в render, тишина по краям срезается, голос стартует с 0,3 с;
+если речь длиннее — плашка сама удлиняется (пауза с покачиванием перед уходом).
 
   python banner/banner.py sheet V out.jpg          — лист из 8 кадров на тёмном фоне
   python banner/banner.py frame V T out.png        — один кадр (RGBA)
-  python banner/banner.py render V outdir/         — banner_vV.webm/.mov (альфа) + _green.mp4 + audio.wav
+  python banner/banner.py render V outdir/ [voice.mp3 _A] — banner_vV_A.webm/.mov (альфа) + _green.mp4 + audio.wav
 """
 import glob, math, os, random, subprocess, sys
 
@@ -20,7 +21,10 @@ sys.path.insert(0, REPO)
 from engine import *  # noqa
 from PIL import Image, ImageDraw, ImageFilter
 
-DUR = 3.6
+BASE = 3.6                         # длина анимации без удлинения
+HOLD = 2.9                         # с этой секунды плашка «стоит», пока говорит голос
+DUR = BASE                         # итоговая длина (удлиняется под озвучку)
+RT = 0.0                           # реальное время кадра — для покачиваний во время паузы
 VOICE_AT = 0.3
 CX, CY = 540, 860                  # центр безопасной зоны TikTok (x 80..940, y 240..1480)
 CW, CH = 800, 520                  # размер карточки
@@ -140,7 +144,7 @@ def cta_draw(dst, cx, cy, t, t0, alpha=1.0):
     sp = cta_sprite()
     sc = back_out(k, 2.4)
     comp(dst, sp, cx, cy, sc, alpha * min(1, k * 3))
-    bounce = abs(math.sin((t - t0) * 7)) * 10 if t > t0 + .3 else 0
+    bounce = abs(math.sin((RT - t0) * 7)) * 10 if t > t0 + .3 else 0
     comp(dst, arrow_sprite(), cx + sp.width * sc / 2 - 52 * sc, cy - bounce, sc, alpha * min(1, k * 3))
 
 
@@ -156,7 +160,7 @@ def ghost_draw(dst, x, y, t, size=230, alpha=1.0, tilt=0.0, flip=False):
         _cache[key] = s.rotate(tilt, resample=Image.BICUBIC, expand=True) if int(round(tilt)) else s
     g = glow_sprite(int(size * .55), LIME, 70)
     comp(dst, g, x, y, 1, alpha * .8)
-    comp(dst, _cache[key], x, y + math.sin(t * 6) * 8, 1, alpha)
+    comp(dst, _cache[key], x, y + math.sin(RT * 6) * 8, 1, alpha)
 
 
 # ── вариант 1: «Призрак-курьер» ───────────────────────────────────────────
@@ -184,7 +188,7 @@ def v1(t):
     gk = ease_out(seg(t, 0, .5))
     gx = lerp(-260, CX - CW / 2 + 40, gk) + exit_k * 1250
     gy = lerp(CY - 40, CY - CH / 2 - 50, gk)
-    tilt = 8 * math.sin(t * 9) if .5 < t < 3.0 else (-14 if t >= 3.0 else 12 * (1 - gk))
+    tilt = 8 * math.sin(RT * 9) if .5 < t < 3.0 else (-14 if t >= 3.0 else 12 * (1 - gk))
     ghost_draw(fr, gx, gy, t, 280, 1 - seg(t, 3.45, 3.6), tilt)
     return fr
 
@@ -237,7 +241,7 @@ def v2(t):
     # призрак выглядывает из-за верхнего правого края (рисуется ДО карточки)
     pk = ease_out(seg(t, 1.3, 1.6)) * (1 - ease_in(seg(t, 2.85, 3.05)))
     if pk > 0:
-        ghost_draw(fr, CX + NW / 2 - 130, cy - h / 2 + 70 - pk * 120, t, 230, alpha, -10 + 6 * math.sin(t * 8))
+        ghost_draw(fr, CX + NW / 2 - 130, cy - h / 2 + 70 - pk * 120, t, 230, alpha, -10 + 6 * math.sin(RT * 8))
     card = card_bg(NW, max(h, NH), 40).copy() if h != NH else card_bg(NW, NH, 40).copy()
     comp(card, notif_header(), NW / 2, NH / 2)
     ck = hk * (1 - seg(t, 2.95, 3.1)) if t < 3.1 else 0
@@ -318,7 +322,7 @@ def v3(t):
         if t >= t0:
             n = int(len(txt) * clamp((t - t0) / (t1 - t0)))
             last = (i == 1 and t < 2.4) or (i == 0 and t < 1.35)
-            cur = last and (t < t1 or int(t * 4) % 2 == 0)
+            cur = last and (t < t1 or int(RT * 4) % 2 == 0)
             comp(card, term_line(txt.lower() if i == 0 else txt, n, cur), 60, 250 + i * 76, 1, 1, "l")
     cta_draw(card, CW / 2, CH - 78, t, 2.4)
     fi = int(t * 30)
@@ -351,46 +355,70 @@ VARIANTS = {1: (v1, V1_SFX), 2: (v2, V2_SFX), 3: (v3, V3_SFX)}
 
 
 # ── звук и рендер ────────────────────────────────────────────────────────
-def voice_file():
-    for ext in ("wav", "mp3", "m4a", "ogg", "flac"):
-        p = os.path.join(REPO, "voice", "voice." + ext)
-        if os.path.exists(p):
-            return p
-    return None
+def anim_t(rt):
+    """Реальное время → время анимации: после HOLD плашка стоит лишние (DUR - BASE) секунд."""
+    extra = DUR - BASE
+    return rt if rt < HOLD else (HOLD if rt < HOLD + extra else rt - extra)
 
 
-def make_audio(var, out_wav):
+def frame(var, rt):
+    global RT
+    RT = rt
+    return VARIANTS[var][0](anim_t(rt))
+
+
+def probe_dur(p):
+    return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p],
+                                capture_output=True, text=True).stdout.strip() or 0)
+
+
+def prep_voice(src, out_wav):
+    """Срезаем тишину в начале и в конце, возвращаем длину речи."""
+    trim = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-af",
+                    f"aresample=48000,{trim},areverse,{trim},areverse,aformat=channel_layouts=stereo",
+                    "-c:a", "pcm_s16le", out_wav], check=True)
+    return probe_dur(out_wav)
+
+
+def make_audio(var, out_wav, voice=None):
+    global DUR
     sfx = VARIANTS[var][1]
-    vf = voice_file()
-    k = .55 if vf else 1.0           # под голосом эффекты тише
+    vw = None
+    if voice:
+        vw = out_wav + ".voice.wav"
+        d = prep_voice(voice, vw)
+        DUR = max(BASE, round(VOICE_AT + d + .45, 2))
+        print(f"озвучка {d:.2f} с (без тишины) → плашка {DUR:.2f} с", file=sys.stderr)
+    else:
+        DUR = BASE
+    extra = DUR - BASE
+    k = .5 if vw else 1.0            # под голосом эффекты тише
     ins, filt, labels = [], [], []
     for i, (tt, name, g) in enumerate(sfx):
+        tt = tt + extra if tt >= HOLD else tt
         ins += ["-i", SFX + name + ".wav"]
         filt.append(f"[{i}:a]volume={g * k:.3f},adelay={int(tt * 1000)}:all=1[s{i}]"); labels.append(f"[s{i}]")
-    if vf:
-        i = len(sfx); ins += ["-i", vf]
-        filt.append(f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.0,adelay={int(VOICE_AT * 1000)}:all=1[v]")
+    if vw:
+        i = len(sfx); ins += ["-i", vw]
+        filt.append(f"[{i}:a]volume=1.0,adelay={int(VOICE_AT * 1000)}:all=1[v]")
         labels.append("[v]")
-    filt.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0,apad,atrim=0:{DUR},"
+    filt.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0,apad,atrim=0:{DUR:.2f},"
                 f"afade=t=out:st={DUR - .12:.2f}:d=0.12,alimiter=limit=0.95,aresample=48000[a]")
     subprocess.run(["ffmpeg", "-v", "error", "-y", *ins, "-filter_complex", ";".join(filt), "-map", "[a]",
                     "-ac", "2", "-c:a", "pcm_s16le", out_wav], check=True)
-    if vf:
-        d = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", vf],
-                                 capture_output=True, text=True).stdout or 0)
-        if VOICE_AT + d > DUR:
-            print(f"ВНИМАНИЕ: озвучка {d:.2f} с не влезает в плашку ({DUR - VOICE_AT:.1f} с) — обрежется", file=sys.stderr)
+    if vw:
+        os.remove(vw)
 
 
-def render(var, outdir):
+def render(var, outdir, voice=None, tag=""):
     os.makedirs(outdir, exist_ok=True)
-    fn = VARIANTS[var][0]
-    wav = os.path.join(outdir, f"banner_v{var}_audio.wav")
-    make_audio(var, wav)
-    base = os.path.join(outdir, f"banner_v{var}")
+    base = os.path.join(outdir, f"banner_v{var}{tag}")
+    wav = base + "_audio.wav"
+    make_audio(var, wav, voice)
     enc = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
            "-i", wav,
-           "-filter_complex", f"[0:v]split=3[a][b][c];color=0x00ff00:s={W}x{H}:r={FPS}:d={DUR}[g];"
+           "-filter_complex", f"[0:v]split=3[a][b][c];color=0x00ff00:s={W}x{H}:r={FPS}:d={DUR:.2f}[g];"
                               f"[g][c]overlay=shortest=1,format=yuv420p[gv]",
            "-map", "[a]", "-map", "1:a", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "26",
            "-row-mt", "1", "-auto-alt-ref", "0", "-c:a", "libopus", "-b:a", "160k", base + ".webm",
@@ -400,11 +428,11 @@ def render(var, outdir):
            "-movflags", "+faststart", base + "_green.mp4"]
     p = subprocess.Popen(enc, stdin=subprocess.PIPE)
     for i in range(int(round(DUR * FPS))):
-        p.stdin.write(fn(i / FPS).tobytes())
+        p.stdin.write(frame(var, i / FPS).tobytes())
     p.stdin.close()
     if p.wait():
         raise SystemExit("ffmpeg упал")
-    print("готово:", base + ".webm/.mov/_green.mp4", file=sys.stderr)
+    print("готово:", base, f"{DUR:.2f} с", file=sys.stderr)
 
 
 SHEET_T = [.15, .4, .8, 1.3, 1.8, 2.3, 2.9, 3.35]
@@ -417,7 +445,7 @@ def sheet(var, out, ts=SHEET_T):
     sh = Image.new("RGB", (cols * 360, rows * 680), (0, 0, 0))
     d = ImageDraw.Draw(sh)
     for i, tt in enumerate(ts):
-        f = bg.copy(); f.alpha_composite(fn(tt))
+        f = bg.copy(); f.alpha_composite(frame(var, tt))
         x, y = (i % cols) * 360, (i // cols) * 680
         sh.paste(f.convert("RGB").resize((360, 640), Image.LANCZOS), (x, y))
         d.text((x + 10, y + 648), f"v{var}  t={tt:.2f}", font=BODY(24), fill=(200, 200, 200))
@@ -429,6 +457,6 @@ if __name__ == "__main__":
     if cmd == "sheet":
         sheet(var, sys.argv[3])
     elif cmd == "frame":
-        VARIANTS[var][0](float(sys.argv[3])).save(sys.argv[4])
-    elif cmd == "render":
-        render(var, sys.argv[3])
+        frame(var, float(sys.argv[3])).save(sys.argv[4])
+    elif cmd == "render":   # render V outdir [voice.mp3 TAG]
+        render(var, sys.argv[3], *(sys.argv[4:6]))

@@ -16,23 +16,26 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
           pip install -q pillow
-      - name: Плашки
+      - name: Плашки (каждый вариант × каждая озвучка из voice/)
         run: |
           mkdir -p out
           for v in 1 2 3; do
-            python banner/banner.py render $v out
             python banner/banner.py sheet $v out/sheet_v$v.jpg
+            for f in voice/*; do
+              [ -f "$f" ] || continue
+              tag=_$(basename "${f%.*}" | sed 's/^voice_//')
+              python banner/banner.py render $v out "$f" "$tag"
+            done
           done
       - name: Превью на ролике-заглушке
         run: |
           python demo/demo_bg.py out/demo_bg.png
-          ffmpeg -v error -y -loop 1 -framerate 30 -t 7 -i out/demo_bg.png -stream_loop -1 -i sfx/pack/loop_upbeat.wav \
-            -vf "scale=1080:1920,format=yuv420p" -t 7 -c:v libx264 -crf 20 -c:a aac -shortest out/demo.mp4
-          for v in 1 2 3; do ./overlay.sh out/demo.mp4 out/preview_v$v.mp4 out/banner_v$v.mov 1.5; done
-          for v in 1 2 3; do
-            ffprobe -v error -show_entries stream=codec_name,pix_fmt,width,height:format=duration -of compact out/preview_v$v.mp4
-            ffmpeg -v error -y -i out/preview_v$v.mp4 -vf "select='eq(n\,30)+eq(n\,75)+eq(n\,105)+eq(n\,140)',scale=270:480,tile=4x1" -frames:v 1 out/check_v$v.jpg
-            ffmpeg -v info -i out/preview_v$v.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume"
+          ffmpeg -v error -y -loop 1 -framerate 30 -t 9 -i out/demo_bg.png -stream_loop -1 -i sfx/pack/loop_upbeat.wav \
+            -vf "scale=1080:1920,format=yuv420p" -t 9 -c:v libx264 -crf 20 -c:a aac -shortest out/demo.mp4
+          for b in out/banner_v*.mov; do
+            n=$(basename "$b" .mov); n=${n#banner_}
+            ./overlay.sh out/demo.mp4 out/preview_$n.mp4 "$b" 1.5
+            ffmpeg -v error -y -i out/preview_$n.mp4 -vf "select='eq(n\,30)+eq(n\,75)+eq(n\,140)+eq(n\,190)',scale=270:480,tile=4x1" -frames:v 1 out/check_$n.jpg
           done
           rm out/demo.mp4 out/demo_bg.png
           ls -la out
